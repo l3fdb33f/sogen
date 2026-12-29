@@ -27,6 +27,45 @@ namespace sogen::test
         EXPECT_FALSE(connect_to_host_listener(network::network_mode::offline));
     }
 
+    TEST(NetworkModeTest, OfflineExternalConnectEmitsBlockedNativeEvent)
+    {
+        const auto factory = network::create_socket_factory(network::network_mode::offline);
+        std::optional<network::native_network_event> observed{};
+        factory->on_event = [&](const network::native_network_event& event) {
+            observed = event;
+        };
+
+        const auto socket = factory->create_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        EXPECT_FALSE(socket->connect(network::address{"203.0.113.42", 443}));
+        ASSERT_TRUE(observed.has_value());
+        EXPECT_EQ(observed->action, "connect");
+        EXPECT_EQ(observed->protocol, "tcp");
+        EXPECT_EQ(observed->remote_address, "203.0.113.42:443");
+        EXPECT_NE(observed->error, 0);
+        EXPECT_TRUE(observed->blocked);
+    }
+
+    TEST(NetworkModeTest, OfflineExternalDatagramEmitsBlockedNativeEvent)
+    {
+        const auto factory = network::create_socket_factory(network::network_mode::offline);
+        std::optional<network::native_network_event> observed{};
+        factory->on_event = [&](const network::native_network_event& event) {
+            observed = event;
+        };
+
+        const auto socket = factory->create_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        const std::array payload{std::byte{0x01}, std::byte{0x02}, std::byte{0x03}};
+        EXPECT_EQ(socket->sendto(network::address{"203.0.113.42", 53}, payload), payload.size());
+        ASSERT_TRUE(observed.has_value());
+        EXPECT_EQ(observed->action, "sendto");
+        EXPECT_EQ(observed->protocol, "udp");
+        EXPECT_EQ(observed->remote_address, "203.0.113.42:53");
+        EXPECT_EQ(observed->byte_count, payload.size());
+        EXPECT_EQ(observed->error, 0);
+        EXPECT_TRUE(observed->blocked);
+        EXPECT_TRUE(std::ranges::equal(observed->payload, payload));
+    }
+
     TEST(NetworkModeTest, LiveSocketReachesHostListener)
     {
         EXPECT_TRUE(connect_to_host_listener(network::network_mode::live));
