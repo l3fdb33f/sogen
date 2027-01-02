@@ -1376,10 +1376,10 @@ namespace sogen
                 options.managed_process ? options.managed_process->request().session : process_session_endpoint{});
 #endif
             // Declared before the emulator, so the guest's windows are gone while this process waits for its children. Any
-            // other way out leaves the children to the process manager's destructor.
-            bool guest_exited = false;
+            // successful recording or guest exit must let traced children finalize before the manager is destroyed.
+            bool children_should_drain = false;
             const auto children_guard = utils::finally([&] {
-                if (manager && guest_exited)
+                if (manager && children_should_drain)
                 {
                     manager->wait_for_processes();
                 }
@@ -1753,6 +1753,7 @@ namespace sogen
             }
 
             const auto success = run_emulation(context, options);
+            children_should_drain = success;
             if (registry_state && win_emu->process.exit_status.has_value())
             {
                 registry_state->save(win_emu->registry);
@@ -1767,7 +1768,6 @@ namespace sogen
                 }
             }
 #endif
-            guest_exited = win_emu->process.exit_status.has_value();
             return success;
         }
 
