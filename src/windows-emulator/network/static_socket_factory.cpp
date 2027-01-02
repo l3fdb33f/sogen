@@ -116,6 +116,7 @@ namespace sogen
                 struct static_socket : i_socket
                 {
                     static_socket_factory_impl* factory{};
+                    int type{SOCK_STREAM};
                     int error{0};
                     int connect_error{0};
                     address a{};
@@ -124,13 +125,15 @@ namespace sogen
                     bool listening{false};
                     bool is_server_side{false};
 
-                    explicit static_socket(static_socket_factory_impl& f)
-                        : factory(&f)
+                    explicit static_socket(static_socket_factory_impl& f, const int socket_type)
+                        : factory(&f),
+                          type(socket_type)
                     {
                     }
 
-                    static_socket(static_socket_factory_impl& f, const int af)
-                        : factory(&f)
+                    static_socket(static_socket_factory_impl& f, const int af, const int socket_type)
+                        : factory(&f),
+                          type(socket_type)
                     {
                         if (af == AF_INET)
                         {
@@ -146,6 +149,27 @@ namespace sogen
                         }
 
                         a.set_port(++f.port);
+                    }
+
+                    void report(std::string action, const address* remote, const uint64_t bytes, const int report_error,
+                                const bool blocked, const std::span<const std::byte> payload = {})
+                    {
+                        if (!this->factory->on_event)
+                        {
+                            return;
+                        }
+                        const auto local = this->get_local_address();
+                        this->factory->on_event({
+                            .socket_id = reinterpret_cast<uintptr_t>(this),
+                            .action = std::move(action),
+                            .protocol = this->type == SOCK_DGRAM ? "udp" : "tcp",
+                            .local_address = local ? local->to_string() : std::string{},
+                            .remote_address = remote ? remote->to_string() : std::string{},
+                            .byte_count = bytes,
+                            .error = report_error,
+                            .blocked = blocked,
+                            .payload = payload,
+                        });
                     }
 
                     ~static_socket() override
@@ -244,6 +268,7 @@ namespace sogen
                         {
                             this->error = SERR(ECONNREFUSED);
                             this->connect_error = this->error;
+                            this->report("connect", &addr, 0, this->error, true);
                             return false;
                         }
 
@@ -253,6 +278,7 @@ namespace sogen
                         it->second.emplace_back(pending_connection{.client_addr = this->a, .server_addr = addr, .p = this->pipe});
                         this->error = 0;
                         this->connect_error = 0;
+                        this->report("connect", &addr, 0, 0, false);
                         return true;
                     }
 
@@ -277,7 +303,7 @@ namespace sogen
                         auto pending = std::move(it->second.front());
                         it->second.pop_front();
 
-                        auto sock = std::make_unique<static_socket>(*this->factory);
+                        auto sock = std::make_unique<static_socket>(*this->factory, this->type);
                         sock->a = pending.server_addr;
                         sock->peer_addr = pending.client_addr;
                         sock->pipe = pending.p;
@@ -306,6 +332,8 @@ namespace sogen
                         this->error = 0;
                         this->factory->state->packets[get_queue_key(destination)].emplace(
                             get_interface_address(this->a), shared_state::packet_data{data.begin(), data.end()});
+                        this->report(
+                            "sendto", &destination, data.size(), 0, !destination.is_local(), data);
                         return static_cast<sent_size>(data.size());
                     }
 
@@ -384,9 +412,9 @@ namespace sogen
                     }
                 };
 
-                std::unique_ptr<i_socket> create_socket(const int af, const int /*type*/, const int /*protocol*/) override
+                std::unique_ptr<i_socket> create_socket(const int af, const int type, const int /*protocol*/) override
                 {
-                    return std::make_unique<static_socket>(*this, af);
+                    return std::make_unique<static_socket>(*this, af, type);
                 }
 
                 // The in-process network only has loopback, which Windows leaves out of the local address list.

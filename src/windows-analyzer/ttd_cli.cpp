@@ -691,14 +691,21 @@ namespace sogen::ttd
 
     void record(windows_emulator& win_emu, const cli_options& options, const std::function<bool()>& interrupted)
     {
+        const auto local_start_ticks = win_emu.virtual_time_ticks();
         auto virtual_deadline_ticks = options.virtual_deadline_ticks;
         if (!virtual_deadline_ticks.has_value() && options.max_virtual_seconds)
         {
-            virtual_deadline_ticks = options.virtual_clock_rate > UINT64_MAX / options.max_virtual_seconds
-                                         ? throw std::runtime_error("TTD virtual-time limit overflows the clock")
-                                         : options.max_virtual_seconds * options.virtual_clock_rate;
+            if (options.virtual_clock_rate > UINT64_MAX / options.max_virtual_seconds)
+            {
+                throw std::runtime_error("TTD virtual-time limit overflows the clock");
+            }
+            const auto duration = options.max_virtual_seconds * options.virtual_clock_rate;
+            if (local_start_ticks > UINT64_MAX - duration)
+            {
+                throw std::runtime_error("TTD virtual-time deadline overflows the clock");
+            }
+            virtual_deadline_ticks = local_start_ticks + duration;
         }
-        const auto local_start_ticks = win_emu.virtual_time_ticks();
         const auto global_start_ticks =
             options.virtual_clock_origin_ticks + std::min(local_start_ticks, UINT64_MAX - options.virtual_clock_origin_ticks);
         ttd::record(win_emu,

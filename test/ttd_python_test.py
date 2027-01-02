@@ -62,6 +62,10 @@ def main() -> None:
 
         cli_trace = str(pathlib.Path(directory) / "cli.sogttd")
         recording = run("--ttd-record", cli_trace, "--ttd-checkpoint-interval", "100000", *emulator_args, sample)
+        limited_trace = pathlib.Path(directory) / "limited.sogttd"
+        run("--ttd-record", str(limited_trace), "--ttd-max-instructions", "1000", *emulator_args, sample)
+        with ttd.Trace(limited_trace) as limited:
+            assert limited.manifest["completion_reason"] == "instruction_limit", limited.manifest
         address = int(re.search(r"ttd-value ([0-9A-Fa-f]+)", recording).group(1), 16)
 
         # Offline queries on a CLI recording.
@@ -260,6 +264,7 @@ def main() -> None:
         assert manifest["tool"] == "analyzer" and manifest["cpuid"] == "1", manifest
         assert manifest["backend"] == emulator.backend_name and manifest["checkpoint_interval"] == "100000", manifest
         assert manifest["build"] and manifest["build"] != "unknown", manifest
+        assert manifest["completion_reason"] == "process_exit", manifest
         assert re.fullmatch(r"[0-9a-f]{16}", manifest["registry"]) and re.fullmatch(r"[0-9a-f]{16}", manifest["system_dlls"])
         assert re.fullmatch(r"10\.0\.\d+\.\d+", manifest["windows_version"]), manifest
         assert pathlib.PurePath(sample).name.lower() in manifest["command_line"].lower(), manifest
