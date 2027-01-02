@@ -2570,12 +2570,15 @@ namespace sogen
                     return STATUS_NOT_SUPPORTED;
                 }
 
-                if (c.input_buffer_length < 40)
+                using guest_pointer = typename Traits::ULONG_PTR;
+                constexpr auto target_handle_offset = 2 * sizeof(guest_pointer);
+                if (c.input_buffer_length < target_handle_offset + sizeof(guest_pointer))
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
 
-                const auto target_handle = win_emu.emu().read_memory<handle>(c.input_buffer + 16);
+                const auto target_handle =
+                    make_handle(static_cast<uint64_t>(win_emu.emu().read_memory<guest_pointer>(c.input_buffer + target_handle_offset)));
 
                 auto* target_device = win_emu.process.devices.get(target_handle);
                 if (!target_device)

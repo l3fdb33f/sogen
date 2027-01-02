@@ -31,6 +31,7 @@ namespace sogen::test
     namespace
     {
         constexpr ULONG ioctl_afd_bind = 0x12003;
+        constexpr ULONG ioctl_afd_connect = 0x12007;
         constexpr ULONG ioctl_afd_start_listen = 0x1200B;
         constexpr ULONG ioctl_afd_wait_for_listen = 0x1200C;
         constexpr ULONG ioctl_afd_accept = 0x12010;
@@ -627,6 +628,44 @@ namespace sogen::test
         std::array<std::byte, 64> received{};
         ASSERT_EQ(static_cast<sent_size>(request.size()), accepted->recv(received));
         EXPECT_EQ(0, memcmp(received.data(), request.data(), request.size()));
+    }
+
+    TEST_F(AfdConnectTest, Wow64AsyncConnectHelperForwardsThe32BitTargetHandleAndSockaddr)
+    {
+        this->emu->process.is_wow64_process = true;
+        this->open_endpoint();
+        const auto helper =
+            this->emu->process.devices.store(io_device_container{u"Afd\\AsyncConnectHlp", *this->emu, {}});
+
+        std::array<std::byte, 28> info{};
+        const auto target_handle = static_cast<uint32_t>(this->endpoint.bits);
+        const auto target = loopback(listener_port);
+        memcpy(info.data() + 8, &target_handle, sizeof(target_handle));
+        memcpy(info.data() + 12, &target, sizeof(target));
+        this->emu->memory.write_memory(this->storage + input_offset, info.data(), info.size());
+
+        std::optional<network::address> observed{};
+        this->emu->callbacks.on_socket_activity =
+            [&](const network::socket_activity activity, const network::address& address) {
+                if (activity == network::socket_activity::connect)
+                {
+                    observed = address;
+                }
+            };
+
+        io_device_context request{this->emu->memory};
+        request.source_handle = helper;
+        request.io_control_code = ioctl_afd_connect;
+        request.io_status_block = this->status_block();
+        request.input_buffer = this->storage + input_offset;
+        request.input_buffer_length = static_cast<ULONG>(info.size());
+
+        ASSERT_EQ(STATUS_SUCCESS, this->emu->process.devices.get(helper)->execute_ioctl(*this->emu, request));
+        ASSERT_TRUE(observed.has_value());
+        EXPECT_EQ(observed->to_string(), "127.0.0.1:" + std::to_string(listener_port));
+
+        network::address peer{};
+        EXPECT_NE(this->listener->accept(peer), nullptr);
     }
 
     TEST_F(AfdConnectTest, ClosingASocketsLastHandleCompletesThePollsWatchingItBeforeCancellingItsOwnRequests)

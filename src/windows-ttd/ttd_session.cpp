@@ -489,9 +489,24 @@ namespace sogen::ttd
         require_deterministic(win_emu);
         const auto start_ticks = win_emu.virtual_time_ticks();
         const auto end_ticks = settings.virtual_deadline_ticks.value_or(UINT64_MAX);
+        const auto start_instructions = win_emu.get_executed_instructions();
+        const auto end_instructions = settings.max_instructions
+                                          ? start_instructions + std::min(settings.max_instructions, UINT64_MAX - start_instructions)
+                                          : UINT64_MAX;
+        bool interruption_requested = false;
+        bool virtual_limit_reached = false;
         const auto stop_requested = [&] {
-            return (interrupted && interrupted()) ||
-                   (settings.virtual_deadline_ticks.has_value() && win_emu.virtual_time_ticks() >= end_ticks);
+            if (interrupted && interrupted())
+            {
+                interruption_requested = true;
+                return true;
+            }
+            if (settings.virtual_deadline_ticks.has_value() && win_emu.virtual_time_ticks() >= end_ticks)
+            {
+                virtual_limit_reached = true;
+                return true;
+            }
+            return false;
         };
         win_emu.set_virtual_time_limit(settings.virtual_deadline_ticks.value_or(0));
         const auto time_limit_guard = utils::finally([&] { win_emu.set_virtual_time_limit(0); });
@@ -511,17 +526,15 @@ namespace sogen::ttd
         }
         else
         {
-            const auto start = win_emu.get_executed_instructions();
-            const auto end = settings.max_instructions ? start + std::min(settings.max_instructions, UINT64_MAX - start) : UINT64_MAX;
             const auto interval = settings.checkpoint_interval ? settings.checkpoint_interval : 1'000'000;
             while (!win_emu.process.exit_status && !stop_requested())
             {
                 const auto before = win_emu.get_executed_instructions();
-                if (before >= end)
+                if (before >= end_instructions)
                 {
                     break;
                 }
-                auto budget = std::min(interval, end - before);
+                auto budget = std::min(interval, end_instructions - before);
                 if (settings.virtual_deadline_ticks.has_value())
                 {
                     budget = std::min(budget, end_ticks - win_emu.virtual_time_ticks());
@@ -535,7 +548,7 @@ namespace sogen::ttd
                 {
                     break;
                 }
-                if (settings.checkpoint_interval && win_emu.get_executed_instructions() < end)
+                if (settings.checkpoint_interval && win_emu.get_executed_instructions() < end_instructions)
                 {
                     trace_recorder.checkpoint();
                 }
@@ -552,6 +565,17 @@ namespace sogen::ttd
             "virtual_clock_elapsed_ns",
             std::to_string(frequency ? (elapsed_ticks / frequency) * 1'000'000'000 + (elapsed_ticks % frequency) * 1'000'000'000 / frequency
                                      : 0));
+        const auto completion_reason =
+            win_emu.process.exit_status                 ? "process_exit"
+            : interruption_requested                    ? "interrupted"
+            : settings.max_instructions &&
+                    win_emu.get_executed_instructions() >= end_instructions
+                                                        ? "instruction_limit"
+            : virtual_limit_reached ||
+                    (settings.virtual_deadline_ticks.has_value() && local_end_ticks >= end_ticks)
+                                                        ? "virtual_time_limit"
+                                                        : "emulator_stopped";
+        trace_recorder.set_manifest("completion_reason", completion_reason);
         trace_recorder.finish();
     }
 
