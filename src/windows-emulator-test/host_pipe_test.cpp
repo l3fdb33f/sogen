@@ -187,6 +187,22 @@ namespace sogen::test
         auto eof = this->reader->read(16);
         EXPECT_EQ(finish(*eof).status, utils::pipe_io_status::broken);
     }
+    TEST_P(HostPipeTest, TransferredEndpointCanBeInheritedAcrossTwoHops)
+    {
+#ifdef __EMSCRIPTEN__
+        GTEST_SKIP() << "Native TCP pipe transfer is unavailable in WebAssembly";
+#endif
+        auto first_transfer = this->writer->export_endpoint();
+        auto child = utils::host_pipe::connect(first_transfer.port(), first_transfer.token());
+        auto second_transfer = child->export_endpoint();
+        auto grandchild = utils::host_pipe::connect(second_transfer.port(), second_transfer.token());
+
+        auto write = grandchild->write("data");
+        ASSERT_EQ(finish(*write).status, utils::pipe_io_status::success);
+        auto read = this->reader->read(16);
+        ASSERT_EQ(finish(*read).status, utils::pipe_io_status::success);
+        EXPECT_EQ(read->data(), "data");
+    }
 
     TEST_P(HostPipeTest, LargeWritesSurviveBackpressureAndTransportFragmentation)
     {
@@ -483,15 +499,27 @@ namespace sogen::test
         EXPECT_EQ(restored_read.data(), "ok");
     }
 
-    TEST_F(HostPipeTransferTest, SnapshotRejectsRemoteAndActivelyExportedState)
+    TEST_F(HostPipeTransferTest, SnapshotResetsTransferredEndpoints)
     {
         auto pair = utils::host_pipe::create_pair(false, 4);
         auto transfer = pair.second->export_endpoint();
-        utils::buffer_serializer snapshot;
-        EXPECT_THROW(pair.first->serialize(snapshot), std::runtime_error);
-        EXPECT_THROW(pair.second->serialize(snapshot), std::runtime_error);
         auto remote = utils::host_pipe::connect(transfer.port(), transfer.token());
-        EXPECT_THROW(remote->serialize(snapshot), std::runtime_error);
+
+        utils::buffer_serializer snapshot;
+        EXPECT_NO_THROW(pair.first->serialize(snapshot));
+        EXPECT_NO_THROW(pair.second->serialize(snapshot));
+        EXPECT_NO_THROW(remote->serialize(snapshot));
+
+        utils::buffer_deserializer input{snapshot};
+        auto restored_local = utils::host_pipe::deserialize(input);
+        auto restored_transferred = utils::host_pipe::deserialize(input);
+        auto restored_remote = utils::host_pipe::deserialize(input);
+
+        std::string data;
+        uint32_t available{};
+        EXPECT_EQ(restored_local->peek(data, 16, available).status, utils::pipe_io_status::success);
+        EXPECT_EQ(restored_transferred->peek(data, 16, available).status, utils::pipe_io_status::success);
+        EXPECT_EQ(restored_remote->peek(data, 16, available).status, utils::pipe_io_status::disconnected);
     }
 
     INSTANTIATE_TEST_SUITE_P(LocalAndTransferred, HostPipeTest, testing::Bool());

@@ -645,16 +645,16 @@ namespace sogen::utils
 
     void host_pipe::serialize(buffer_serializer& buffer) const
     {
-        const auto endpoint = std::dynamic_pointer_cast<local_endpoint>(this->implementation_);
+        auto endpoint = std::dynamic_pointer_cast<local_endpoint>(this->implementation_);
         if (!endpoint)
         {
-            throw std::runtime_error("Cannot serialize a remote host pipe");
+            // A transferred endpoint has no snapshotable socket. Restore it as a disconnected local endpoint, matching
+            // the reset semantics used for other host-backed resources during replay.
+            auto state = std::make_shared<pipe_state>(4096, false);
+            state->disconnected = true;
+            endpoint = std::make_shared<local_endpoint>(std::move(state), 0);
         }
         const std::scoped_lock lock(endpoint->state->mutex);
-        if (endpoint->state->transfers)
-        {
-            throw std::runtime_error("Cannot serialize an externally transferred host pipe");
-        }
         buffer.write_shared(endpoint, [&](const local_endpoint& local) {
             buffer.write(static_cast<uint32_t>(local.side));
             buffer.write_shared(local.state, [&](const pipe_state& state) {
