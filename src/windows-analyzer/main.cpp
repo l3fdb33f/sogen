@@ -982,15 +982,17 @@ namespace sogen
                 return emit_failure("Emulation terminated without status");
             }
 
-            const auto success = *exit_status == STATUS_SUCCESS;
+            // The guest exit code is part of the observed process outcome, not an analyzer
+            // failure. Emulator failures are reported through run_failed_event before this
+            // path, while this footer means the trace and report completed.
             do_post_emulation_work(c);
             win_emu.log.disable_output(false);
             c.emit_summary<run_finished_event>([&](auto& event) {
-                event.success = success;
+                event.success = true;
                 event.exit_status = static_cast<uint32_t>(*exit_status);
             });
             flush_reporters(c);
-            return success;
+            return true;
         }
 
         std::vector<std::u16string> parse_arguments(const std::span<const std::string_view> args)
